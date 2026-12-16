@@ -1,0 +1,16 @@
+# Simulation outputs
+*.vcd
+*.fst
+*.lxt
+*.lxt2
+*.vvp
+
+# Compiled binaries
+*.o
+*.out
+*.bit
+*.bin
+
+# Temporary files
+*.tmp
+*~
