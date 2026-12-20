@@ -110,55 +110,8 @@ The system consists of a command interface, command decoder, motion-control logi
 
 Figure~\ref{fig-artin-system-architecture} illustrates the intended functional organization.
 
-```{=latex}
-\begin{figure}[H]
-\centering
-\resizebox{0.96\linewidth}{!}{%
-\begin{tikzpicture}[
-  font=\small,
-  sysnode/.style={draw,rounded corners=2pt,align=center,minimum height=9mm,minimum width=25mm,inner sep=4pt},
-  sysctrl/.style={sysnode,fill=blue!7,minimum width=29mm},
-  syspower/.style={sysnode,fill=orange!12,minimum width=27mm},
-  sysfeedback/.style={sysnode,fill=green!9,minimum width=30mm},
-  sysfault/.style={sysnode,fill=red!7,minimum width=30mm},
-  sysarr/.style={-{Stealth[length=2mm]},thick},
-  sysfb/.style={-{Stealth[length=2mm]},thick,dashed}
-]
-% Command path
-\node[sysnode] at (0,0) (host) {Host\\controller};
-\node[sysnode] at (3,0) (uart) {UART\\receiver};
-\node[sysnode] at (6,0) (decode) {Command\\decoder};
-\node[sysctrl] at (9,0) (control) {Motion\\controller};
-% Motor-drive path
-\node[sysnode] at (6,-2.1) (pwm) {PWM\\generator};
-\node[sysnode] at (9,-2.1) (dir) {Direction and\\enable logic};
-\node[syspower] at (12,-2.1) (bridge) {H-bridge\\driver};
-\node[syspower] at (15,-2.1) (motor) {DC motor\\and gearbox};
-\node[syspower] at (18,-2.1) (load) {Actuator\\mechanism};
-% Feedback and fault supervision
-\node[sysfeedback] at (13,-4.5) (encoder) {Quadrature\\encoder};
-\node[sysfeedback] at (9.5,-4.5) (estimate) {Speed and position\\estimation};
-\node[sysfault] at (5.5,-4.5) (fault) {Fault detection\\and interlock};
 
-\draw[sysarr] (host) -- (uart);
-\draw[sysarr] (uart) -- (decode);
-\draw[sysarr] (decode) -- (control);
-\draw[sysarr] (control.south west) -- (pwm.north);
-\draw[sysarr] (control.south) -- (dir.north);
-\draw[sysarr] (pwm.north east) -- ++(0,0.7) -| (bridge.north);
-\draw[sysarr] (dir.east) -- (bridge.south west);
-\draw[sysarr] (bridge) -- (motor);
-\draw[sysarr] (motor) -- (load);
-\draw[sysarr] (motor.south) -- (encoder.north);
-\draw[sysarr] (encoder.west) -- (estimate.east);
-\draw[sysfb] (estimate.north west) -- (8,-3.7) -- (4,-3.7) -- (4,0.8) -- (7.5,0.8) -- (control.north west);
-\draw[sysarr] (fault.east) -- (dir.south west);
-\end{tikzpicture}%
-}
-\caption{Functional architecture of ARTIN 7, showing the command path, motor-drive path, encoder feedback, and fault interlock.}
-\label{fig-artin-system-architecture}
-\end{figure}
-```
+![ARTIN 7 system architecture](/images/artin-system-architecture.png){#fig-artin-system-architecture width=100%}
 
 The figure represents the functional concept. It does not imply that every feedback signal or protection function has already been implemented.
 
