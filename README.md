@@ -40,45 +40,13 @@ The project demonstrates the design and integration of digital control systems u
 
 The control system consists of interconnected digital modules.
 
-```text
-              UART Interface
-                    |
-                    v
-             Command Decoder
-                    |
-                    v
-              Motion Profile
-                    |
-                    v
-             Position Controller
-                    |
-                    v
-              Speed Controller
-                    |
-                    v
-               PWM Generator
-                    |
-                    v
-              Motor Driver
-                    |
-                    v
-                DC Motor
-                    |
-                    v
-             Mechanical System
-                    |
-                    v
-             Encoder Feedback
-                    |
-          +---------+---------+
-          |                   |
-          v                   v
-   Position Calculator  Speed Calculator
-          |                   |
-          +---------+---------+
-                    |
-               Feedback Loop
-```
+## 3. System Architecture
+
+The following diagram illustrates the overall ARTIN 7 architecture,
+including command processing, motion control, motor driving,
+encoder feedback, and fault management.
+
+![ARTIN 7 System Architecture](images/artin-system-architecture.png)
 
 A separate fault-management system supervises the operation and inhibits motor driving when a fault is detected.
 
