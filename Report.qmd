@@ -1,0 +1,2316 @@
+---
+title: "ARTIN 7 — FPGA-Based Brushed DC Motor Control"
+subtitle: "Architecture, RTL Design, Hardware Integration, and Performance Analysis"
+author: "Seyed Hosein Hashemi Rudmajani"
+date: "2026"
+lang: en
+
+documentclass: report
+fontsize: 10.5pt
+geometry:
+  - margin=25mm
+linestretch: 1.15
+toc: true
+toc-depth: 3
+number-sections: true
+number-depth: 3
+colorlinks: true
+pdf-engine: lualatex
+
+header-includes:
+  - \usepackage{graphicx}
+  - \usepackage{float}
+  - \usepackage{booktabs}
+  - \usepackage{longtable}
+  - \usepackage{array}
+  - \usepackage{amsmath}
+  - \usepackage{amssymb}
+  - \usepackage{siunitx}
+  - \usepackage{caption}
+  - \usepackage{enumitem}
+  - \usepackage{tikz}
+  - \usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.misc,calc,fit,backgrounds,patterns}
+---
+
+# Preface {.unnumbered}
+
+ARTIN 7 is an FPGA-based brushed DC motor-control project developed around a Xilinx Spartan-3E device. Its application is a seat-backrest actuator concept inspired by the adjustment mechanism used in commercial aircraft seating.
+
+The engineering objective is to develop a digital control system capable of receiving commands, generating motor-drive signals, measuring rotational feedback, estimating speed and position, and controlling movement toward a requested position.
+
+The project also provides a practical platform for studying FPGA architecture, synchronous digital design, Verilog RTL, feedback control, hardware interfaces, and system verification.
+
+This book documents the engineering architecture and development process. It distinguishes between manufacturer specifications, project requirements, engineering calculations, design assumptions, RTL implementation status, simulation results, FPGA implementation results, and experimental measurements.
+
+A calculated value is not an experimental result. An RTL module that has been written is not necessarily a verified hardware subsystem. These distinctions are maintained throughout the manuscript.
+
+# Engineering Status and Evidence Convention {.unnumbered}
+
+| Label | Meaning |
+|---|---|
+| Specified | A requirement or value established by the project or a manufacturer. |
+| Calculated | A value obtained mathematically from specified inputs. |
+| Implemented | RTL or hardware design work has been completed to an initial implementation level. |
+| Provisional | A value or design choice requires confirmation. |
+| Simulated | A result obtained from a documented simulation. |
+| Synthesized | A result obtained from synthesis for the selected FPGA. |
+| Measured | A result obtained from physical hardware measurement. |
+| Unverified | A claim or assumption that has not yet been demonstrated. |
+
+# Project Vision, Requirements and System Specifications
+
+## Introduction
+
+ARTIN 7 is a digital motor-control system implemented using a field-programmable gate array. Its purpose is to control the movement of a brushed DC motor through an existing gearbox and mechanical actuator.
+
+The system is designed around position feedback. A host controller sends a movement command, the FPGA interprets the command, and the control system drives the motor while monitoring encoder feedback.
+
+The target mechanism is expected to move through a maximum angular range of 45 degrees. The desired full-range adjustment time is five seconds.
+
+These requirements define the application objective. They do not determine the final controller gains, encoder scaling, acceleration profile, or motor-current protection settings. Those values require further engineering work.
+
+## Project Objectives
+
+The principal objectives are:
+
+1. Develop a synchronous FPGA architecture.
+2. Implement reliable command reception and decoding.
+3. Generate a PWM signal for motor control.
+4. Acquire quadrature encoder signals.
+5. Calculate rotational speed and position.
+6. Implement speed and position control.
+7. Integrate the motor driver and power interface.
+8. Develop a verification strategy covering simulation and physical testing.
+9. Evaluate timing, resource utilization, and motion performance.
+
+The project also aims to provide a reusable engineering reference demonstrating how digital logic, communication, feedback measurement, and control algorithms can be integrated.
+
+## Application Requirements
+
+| ID | Requirement | Target | Status |
+|---|---|---:|---|
+| SYS-001 | Maximum output angular range | 45° | Specified |
+| SYS-002 | Full-range adjustment time | 5 s | Specified |
+| SYS-003 | Motor type | Brushed DC | Selected |
+| SYS-004 | Feedback | Quadrature encoder | Selected |
+| SYS-005 | Digital controller | FPGA | Selected |
+| SYS-006 | FPGA platform | X3250E WireFrame | Selected |
+| SYS-007 | FPGA device | XC3S250E-4VQG100I | Selected |
+| SYS-008 | Reference clock | 25 MHz | Board information |
+| SYS-009 | Serial communication | UART, 115200 baud, 8-N-1 | Specified |
+| SYS-010 | PWM frequency | 20 kHz | Design target |
+| SYS-011 | Motor supply | 24 V nominal | Motor specification |
+| SYS-012 | Position control | Closed-loop | Required |
+| SYS-013 | Speed control | Closed-loop | Design objective |
+| SYS-014 | Critical fault response | Motor output disabled | Required design objective |
+
+## System Architecture
+
+The system consists of a command interface, command decoder, motion-control logic, feedback-processing modules, PWM generator, motor-driver interface, and fault-management logic.
+
+Figure~\ref{fig-artin-system-architecture} illustrates the intended functional organization.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.96\linewidth}{!}{%
+\begin{tikzpicture}[
+  font=\small,
+  sysnode/.style={draw,rounded corners=2pt,align=center,minimum height=9mm,minimum width=25mm,inner sep=4pt},
+  sysctrl/.style={sysnode,fill=blue!7,minimum width=29mm},
+  syspower/.style={sysnode,fill=orange!12,minimum width=27mm},
+  sysfeedback/.style={sysnode,fill=green!9,minimum width=30mm},
+  sysfault/.style={sysnode,fill=red!7,minimum width=30mm},
+  sysarr/.style={-{Stealth[length=2mm]},thick},
+  sysfb/.style={-{Stealth[length=2mm]},thick,dashed}
+]
+% Command path
+\node[sysnode] at (0,0) (host) {Host\\controller};
+\node[sysnode] at (3,0) (uart) {UART\\receiver};
+\node[sysnode] at (6,0) (decode) {Command\\decoder};
+\node[sysctrl] at (9,0) (control) {Motion\\controller};
+% Motor-drive path
+\node[sysnode] at (6,-2.1) (pwm) {PWM\\generator};
+\node[sysnode] at (9,-2.1) (dir) {Direction and\\enable logic};
+\node[syspower] at (12,-2.1) (bridge) {H-bridge\\driver};
+\node[syspower] at (15,-2.1) (motor) {DC motor\\and gearbox};
+\node[syspower] at (18,-2.1) (load) {Actuator\\mechanism};
+% Feedback and fault supervision
+\node[sysfeedback] at (13,-4.5) (encoder) {Quadrature\\encoder};
+\node[sysfeedback] at (9.5,-4.5) (estimate) {Speed and position\\estimation};
+\node[sysfault] at (5.5,-4.5) (fault) {Fault detection\\and interlock};
+
+\draw[sysarr] (host) -- (uart);
+\draw[sysarr] (uart) -- (decode);
+\draw[sysarr] (decode) -- (control);
+\draw[sysarr] (control.south west) -- (pwm.north);
+\draw[sysarr] (control.south) -- (dir.north);
+\draw[sysarr] (pwm.north east) -- ++(0,0.7) -| (bridge.north);
+\draw[sysarr] (dir.east) -- (bridge.south west);
+\draw[sysarr] (bridge) -- (motor);
+\draw[sysarr] (motor) -- (load);
+\draw[sysarr] (motor.south) -- (encoder.north);
+\draw[sysarr] (encoder.west) -- (estimate.east);
+\draw[sysfb] (estimate.north west) -- (8,-3.7) -- (4,-3.7) -- (4,0.8) -- (7.5,0.8) -- (control.north west);
+\draw[sysarr] (fault.east) -- (dir.south west);
+\end{tikzpicture}%
+}
+\caption{Functional architecture of ARTIN 7, showing the command path, motor-drive path, encoder feedback, and fault interlock.}
+\label{fig-artin-system-architecture}
+\end{figure}
+```
+
+The figure represents the functional concept. It does not imply that every feedback signal or protection function has already been implemented.
+
+## FPGA Platform
+
+The selected board is the X3250E WireFrame board, using a Xilinx Spartan-3E XC3S250E FPGA in the VQG100 package.
+
+| Property | Value |
+|---|---|
+| FPGA family | Spartan-3E |
+| Device | XC3S250E |
+| Package | VQG100 |
+| Speed grade | -4 |
+| Temperature grade | Industrial |
+| Board | X3250E WireFrame |
+| Reference clock | 25 MHz |
+
+The FPGA performs deterministic digital processing. It does not directly supply the motor's electrical power.
+
+## Motor and Mechanical System
+
+The selected motor is the Portescap 25GT2R82-230E.1 brushed DC motor.
+
+| Parameter | Specification |
+|---|---:|
+| Nominal voltage | 24 V |
+| No-load speed | 10,000 rpm |
+| No-load current | 120 mA |
+| Terminal resistance | Approximately 1.75–1.8 Ω |
+| Maximum output power | 37 W |
+| Stall torque | 315 mNm |
+| Maximum continuous torque | 47 mNm |
+| Maximum continuous current | 2.20 A |
+| Back-EMF constant | 2.40 mV/rpm |
+| Torque constant | 23 mNm/A |
+| Rotor inductance | 0.14 mH |
+
+These values are manufacturer specifications. They do not define the complete actuator's output speed or torque because the gearbox and mechanical load affect final performance.
+
+## Motion Requirements
+
+The maximum required output angle is:
+
+$$
+\theta_{\max}=45^\circ
+$$
+
+The desired full-range movement time is:
+
+$$
+t_{\text{move}}=5\text{ s}
+$$
+
+The average output angular velocity for a constant-speed movement is:
+
+$$
+\omega_{\text{avg}}=\frac{45^\circ}{5\text{ s}}=9^\circ/\text{s}
+$$
+
+Converting degrees per second to revolutions per minute:
+
+$$
+n_{\text{avg}}=\frac{9}{360}\times60=1.5\text{ rpm}
+$$
+
+This is an average output-shaft speed calculation. A practical movement profile may include acceleration, constant-speed motion, and deceleration.
+
+## Development Status
+
+| Module | Status |
+|---|---|
+| UART receiver | Implemented |
+| Command decoder | Implemented |
+| PWM generator | Implemented |
+| Quadrature encoder | Implemented |
+| Motor driver interface | Implemented |
+| Speed calculator | Implemented |
+| Position calculator | Initial implementation |
+| PID/controller | Initial implementation; incomplete |
+
+Implementation does not automatically imply that a module has passed simulation, synthesis, timing, and hardware testing.
+
+## Requirements Traceability
+
+| Requirement | Design element | Verification |
+|---|---|---|
+| UART communication | UART receiver and decoder | UART testbench |
+| PWM frequency | PWM generator | Period measurement |
+| Encoder feedback | Quadrature decoder | Count and direction test |
+| Speed calculation | Speed calculator | Reference comparison |
+| Position calculation | Position calculator | Known-angle comparison |
+| Position control | Position controller | Closed-loop test |
+| Safe reset | Reset and output logic | Reset and fault tests |
+| Motion time | Complete control system | Physical measurement |
+
+## Conclusion
+
+Chapter 1 establishes the project requirements and identifies the major hardware and software subsystems. The platform, motor, communication target, PWM target, and motion objective are defined. Encoder calibration, controller implementation, current protection, and final physical performance remain subjects for verification.
+
+---
+
+# FPGA Architecture and Development Platform
+
+## Introduction
+
+An FPGA is a reconfigurable digital device. Instead of executing a sequence of instructions through a conventional processor, it implements a hardware structure described by a hardware description language.
+
+The FPGA's internal logic can contain counters, registers, state machines, arithmetic units, communication interfaces, and control circuits operating concurrently.
+
+## FPGA and Microcontroller Comparison
+
+| Feature | Microcontroller | FPGA |
+|---|---|---|
+| Execution model | Instruction execution | Configured hardware |
+| Parallel operations | Limited by CPU and peripherals | Native hardware concurrency |
+| Custom interfaces | Limited by available peripherals | Highly configurable |
+| Timing behavior | Depends on software and peripherals | Can be cycle-deterministic |
+| Development language | Usually C/C++ | Verilog or VHDL |
+| Hardware architecture | Mostly fixed | Reconfigurable |
+
+An FPGA does not automatically make every control algorithm faster or better. The design must be carefully structured and verified.
+
+## Spartan-3E Device Resources
+
+| Resource | XC3S250E |
+|---|---:|
+| Equivalent logic cells | 5,508 |
+| CLBs | 612 |
+| Slices | 2,448 |
+| LUTs | 4,896 |
+| Flip-flops | 4,896 |
+| Distributed RAM | 39,168 bits |
+| Block RAM blocks | 12 |
+| Block RAM capacity | 221,184 bits |
+| Dedicated 18×18 multipliers | 12 |
+| DCMs | 4 |
+| Maximum user I/O for largest packages | 172 |
+| User I/O in VQ100/VQG100 | 66 |
+
+The family-level maximum I/O count must not be confused with the package-specific count. The selected VQG100 package provides 66 user I/O pins.
+
+## Configurable Logic Blocks and Slices
+
+A Configurable Logic Block is a major structural element of the FPGA. The XC3S250E contains 612 CLBs, each containing four slices.
+
+Figure~\ref{fig-clb-structure} presents a conceptual CLB organization. The SLICEM and SLICEL labels indicate functional slice types, not an exact physical floorplan.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  clbbox/.style={draw,thick,rounded corners,minimum width=91mm,minimum height=62mm},
+  slicem/.style={draw,fill=blue!8,rounded corners,minimum width=34mm,minimum height=15mm,align=center,font=\small},
+  slicel/.style={draw,fill=gray!12,rounded corners,minimum width=34mm,minimum height=15mm,align=center,font=\small},
+  clbtitle/.style={font=\bfseries}
+]
+\node[clbbox] (clb) {};
+\node[clbtitle] at ([yshift=-7mm]clb.north) {Configurable Logic Block};
+\node[slicem,anchor=north west] at ([xshift=8mm,yshift=-15mm]clb.north west) (smone) {SLICEM\\LUTs and storage};
+\node[slicem,right=8mm of smone] (smtwo) {SLICEM\\LUTs and storage};
+\node[slicel,below=8mm of smone] (slone) {SLICEL\\Logic resources};
+\node[slicel,right=8mm of slone] (sltwo) {SLICEL\\Logic resources};
+\end{tikzpicture}
+}%
+\caption{Conceptual four-slice organization of a Spartan-3E CLB.}
+\label{fig-clb-structure}
+\end{figure}
+```
+
+The two SLICEM slices support distributed RAM and shift-register functions. SLICEL slices provide logic resources without those memory modes.
+
+## Lookup Tables
+
+A lookup table implements a Boolean function. A four-input LUT can represent a function with 16 possible input combinations:
+
+$$
+2^4=16
+$$
+
+The function can be expressed as:
+
+$$
+Y=f(A,B,C,D)
+$$
+
+In ARTIN 7, LUTs may implement UART state machines, command decoding, PWM comparison logic, encoder transition logic, counter control, and fault detection.
+
+## Flip-Flops
+
+A flip-flop stores one bit of information. Sequential logic normally updates on a clock edge.
+
+```verilog
+always @(posedge clk) begin
+    q <= d;
+end
+```
+
+The nonblocking assignment operator is appropriate for clocked sequential logic because all right-hand sides are evaluated before the scheduled register updates occur.
+
+## Distributed RAM and Shift Registers
+
+Some Spartan-3E slices support distributed RAM and shift-register functionality. These resources can implement small storage structures, delay lines, and compact buffers.
+
+## Block RAM
+
+The XC3S250E contains 12 block RAM blocks. Its total capacity is:
+
+$$
+12\times18,432=221,184\text{ bits}
+$$
+
+This is equivalent to 216 Kib. ARTIN 7 does not currently require a large internal memory system, but block RAM may support future extensions.
+
+## Dedicated Multipliers
+
+The FPGA contains 12 dedicated 18×18 multipliers. These resources may accelerate fixed-point controller calculations, gain multiplication, speed scaling, and position conversion.
+
+Whether a Verilog multiplication maps to a dedicated multiplier depends on synthesis, operand widths, coding style, and implementation flow.
+
+## Digital Clock Managers
+
+The device contains four Digital Clock Managers. DCMs can provide clock conditioning, frequency synthesis, phase shifting, and clock management.
+
+The initial ARTIN 7 architecture can use the board's 25 MHz reference directly. A DCM should only be introduced when a specific requirement justifies it.
+
+## Input/Output Blocks
+
+The FPGA communicates with external hardware through its I/O blocks. Each interface must be checked for signal voltage, I/O standard, pin location, drive strength, slew rate, and external pull-up or pull-down requirements.
+
+The motor's 24 V power circuit must never be connected directly to an FPGA I/O pin.
+
+## WireFrame Board Architecture
+
+The board designer's published description identifies the following features:
+
+| Feature | Published board information |
+|---|---|
+| FPGA | Spartan-3E XC3S250E |
+| Reference oscillator | 25 MHz |
+| SDRAM | 32 MB |
+| Serial flash | 4 MB |
+| FPGA core supply | 1.2 V |
+| Auxiliary supply | 2.5 V |
+| I/O supply | 3.3 V |
+| JTAG | Six-pin header |
+| Expansion | Two 19-pin headers |
+
+The actual board schematic and revision-specific pin constraints remain authoritative.
+
+## Development Toolchain
+
+The Spartan-3E is an older FPGA family. Its historical vendor development environment is Xilinx ISE 14.7.
+
+Modern open-source tools may be useful, but complete support for this particular device and package must be verified. Generic Verilog synthesis is not equivalent to successful XC3S250E implementation.
+
+The toolchain must be checked for synthesis, technology mapping, device support, pin constraints, timing constraints, place and route, bitstream generation, and programming.
+
+## Conclusion
+
+The XC3S250E provides the digital resources for the proposed architecture. Final feasibility must be assessed using actual synthesis and implementation reports.
+
+---
+
+# Clock, Reset, Synchronization and Timing Architecture
+
+## Introduction
+
+Clocking is the foundation of synchronous digital design. It determines when registers update, counters advance, state machines change state, and timing-dependent operations occur.
+
+All clock-dependent parameters must be consistent with the selected board.
+
+## Reference Clock
+
+The selected board uses a nominal 25 MHz reference oscillator:
+
+$$
+f_{\text{clk}}=25,000,000\text{ Hz}
+$$
+
+The clock period is:
+
+$$
+T_{\text{clk}}=\frac{1}{f_{\text{clk}}}=40\text{ ns}
+$$
+
+The oscillator tolerance must be taken from its manufacturer documentation.
+
+## Clock Distribution
+
+The main clock should enter through an appropriate clock-capable FPGA input and use the device's dedicated clock-routing resources where required.
+
+Figure~\ref{fig-clock-distribution} illustrates the intended single-domain distribution.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  clocknode/.style={draw,rounded corners,minimum width=29mm,minimum height=11mm,align=center,font=\small},
+  clockmain/.style={draw,fill=blue!8,rounded corners,minimum width=42mm,minimum height=12mm,align=center,font=\small},
+  clockarrow/.style={-{Stealth[length=2mm]},thick}
+]
+\node[clockmain] (osc) at (0,0) {25 MHz reference oscillator};
+\node[clockmain] (global) at (0,-1.7) {FPGA global clock network};
+\node[clocknode] (uart) at (-5,-4) {UART and\\command logic};
+\node[clocknode] (pwm) at (-1.7,-4) {PWM logic};
+\node[clocknode] (encoder) at (1.7,-4) {Encoder logic};
+\node[clocknode] (control) at (5,-4) {Control and\\fault logic};
+\draw[clockarrow] (osc) -- (global);
+\coordinate (clockbus) at (0,-2.7);
+\draw[thick] (global.south) -- (clockbus);
+\draw[thick] (uart.north) -- (-5,-3.1) -- (clockbus);
+\draw[thick] (pwm.north) -- (-1.7,-3.1) -- (clockbus);
+\draw[thick] (encoder.north) -- (1.7,-3.1) -- (clockbus);
+\draw[thick] (control.north) -- (5,-3.1) -- (clockbus);
+\fill (clockbus) circle (1.2pt);
+\end{tikzpicture}
+}%
+\caption{Conceptual fan-out of the 25 MHz clock through the FPGA global clock network.}
+\label{fig-clock-distribution}
+\end{figure}
+```
+
+## Single-Clock-Domain Architecture
+
+The initial design should use one main clock domain wherever practical. This reduces unnecessary clock-domain crossings and simplifies timing analysis.
+
+## Clock Enables
+
+A clock enable allows an operation to occur less frequently without creating a new clock.
+
+```verilog
+always @(posedge clk) begin
+    if (reset)
+        counter <= 0;
+    else if (enable)
+        counter <= counter + 1'b1;
+end
+```
+
+The register still uses the main clock. The enable determines whether its value changes on a particular edge.
+
+## PWM Timing Calculation
+
+The PWM target is 20 kHz:
+
+$$
+N_{\text{PWM}}=\frac{25,000,000}{20,000}=1250
+$$
+
+The PWM period is:
+
+$$
+T_{\text{PWM}}=50\ \mu s
+$$
+
+An 11-bit counter is sufficient because $2^{10}<1250<2^{11}$.
+
+One count represents approximately:
+
+$$
+\frac{1}{1250}\times100\%=0.08\%
+$$
+
+## UART Timing Calculation
+
+The UART baud rate is 115200 baud:
+
+$$
+T_{\text{bit}}=\frac{1}{115200}\approx8.6806\ \mu s
+$$
+
+At 25 MHz:
+
+$$
+N_{\text{bit}}=\frac{25,000,000}{115200}\approx217.014
+$$
+
+A 217-cycle integer divider produces:
+
+$$
+f_{\text{baud,actual}}=\frac{25,000,000}{217}\approx115,207.37
+$$
+
+The resulting error is small, but the complete receiver timing must still be verified.
+
+## Reset Architecture
+
+Reset must establish a known system state. For ARTIN 7 this includes disabling PWM, establishing a safe motor-enable state, initializing state machines and counters, and clearing or initializing controller state.
+
+## Reset Synchronization
+
+The two-stage release sequence is illustrated in Figure~\ref{fig-reset-synchronization}.
+
+An external reset may be asserted asynchronously, but its release should be synchronized to the system clock where appropriate.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  resetbox/.style={draw,rounded corners,minimum width=28mm,minimum height=11mm,align=center,font=\small},
+  resetarrow/.style={-{Stealth},thick}
+]
+\node[resetbox] (async) {External\\reset};
+\node[resetbox,right=12mm of async] (stage1) {Synchronizer\\register 1};
+\node[resetbox,right=12mm of stage1] (stage2) {Synchronizer\\register 2};
+\node[resetbox,right=12mm of stage2] (logic) {Synchronous\\reset consumers};
+\draw[resetarrow] (async) -- (stage1);
+\draw[resetarrow] (stage1) -- (stage2);
+\draw[resetarrow] (stage2) -- (logic);
+\end{tikzpicture}
+}%
+\caption{Conceptual reset-release synchronization.}
+\label{fig-reset-synchronization}
+\end{figure}
+```
+
+The exact reset polarity and implementation constraints must match the hardware.
+
+## Metastability
+
+Metastability can occur when an asynchronous input changes near a register's sampling edge. External UART RX, encoder A/B, switches, and fault inputs may require synchronization.
+
+```verilog
+always @(posedge clk) begin
+    sync_1 <= async_input;
+    sync_2 <= sync_1;
+end
+```
+
+A two-register synchronizer reduces the probability that metastability propagates into downstream logic. It does not eliminate metastability.
+
+## Timing Constraints
+
+For the nominal 25 MHz clock:
+
+$$
+T_{\text{clock}}=40\text{ ns}
+$$
+
+Timing analysis must consider setup time, hold time, clock-to-output delay, combinational delay, clock skew, input/output delays, and clock uncertainty.
+
+UCF and SDC constraint formats are not interchangeable. The syntax must match the selected implementation tool.
+
+## Timing Closure
+
+A positive slack indicates that a path meets its timing requirement under the analyzed conditions. Negative slack indicates a timing violation.
+
+The final timing report must be retained as project evidence.
+
+## Conclusion
+
+The initial clock architecture uses the 25 MHz reference and a single synchronous domain. Clock enables, input synchronizers, safe reset behavior, and accurate timing constraints are essential to reliable operation.
+
+---
+
+# UART Communication and Command Processing
+
+## Introduction
+
+UART provides a serial communication path between an external host and the FPGA. The host sends commands; the FPGA reconstructs bytes, validates the protocol, and passes recognized commands to the control system.
+
+## UART Frame Structure
+
+ARTIN 7 uses 115200 baud, eight data bits, no parity, and one stop bit.
+
+| Field | Length |
+|---|---:|
+| Start bit | 1 |
+| Data | 8 |
+| Parity | 0 |
+| Stop bit | 1 |
+| Total | 10 bits |
+
+The least significant data bit is normally transmitted first.
+
+## Frame Timing
+
+$$
+T_{\text{frame}}=\frac{10}{115200}\approx86.81\ \mu s
+$$
+
+## Receiver Architecture
+
+A UART receiver contains input synchronization, start-bit detection, a bit-time counter, data sampling logic, a shift register, stop-bit validation, and a data-valid indication.
+
+Figure~\ref{fig-uart-receiver-architecture} shows the logical sequence.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  uartstate/.style={draw,rounded corners,minimum width=30mm,minimum height=10mm,align=center,font=\small},
+  uartarrow/.style={-{Stealth},thick}
+]
+\node[uartstate] (idle) {IDLE};
+\node[uartstate,right=12mm of idle] (start) {START\\CHECK};
+\node[uartstate,right=12mm of start] (data) {DATA\\RECEIVE};
+\node[uartstate,right=12mm of data] (stop) {STOP\\CHECK};
+\node[uartstate,below=12mm of stop] (valid) {DATA VALID};
+\draw[uartarrow] (idle) -- node[above,font=\scriptsize]{Start detected} (start);
+\draw[uartarrow] (start) -- node[above,font=\scriptsize]{Valid start} (data);
+\draw[uartarrow] (data) -- node[above,font=\scriptsize]{8 bits} (stop);
+\draw[uartarrow] (stop) -- node[right,font=\scriptsize]{Valid stop} (valid);
+\draw[uartarrow] (valid.west) -| (idle.south);
+\end{tikzpicture}
+}%
+\caption{Conceptual UART receiver state sequence.}
+\label{fig-uart-receiver-architecture}
+\end{figure}
+```
+
+The receiver should sample near the center of each bit period. It must handle false starts, incomplete frames, and invalid stop bits.
+
+## Command Decoder
+
+The UART receiver provides bytes and status information. The command decoder interprets the byte stream according to the application protocol.
+
+The protocol should define:
+
+- Start-of-frame identification.
+- Command identifier.
+- Payload length.
+- Payload format.
+- Data range.
+- Optional checksum or CRC.
+- End-of-frame behavior.
+- Invalid-command response.
+- Timeout behavior.
+
+The exact protocol must be documented from the implemented decoder.
+
+## Command Validation
+
+A received command must be validated before it affects the motor. The decoder should check command identity, payload length, numerical range, operating state, fault status, and timeout conditions.
+
+An invalid command must not cause uncontrolled movement.
+
+## UART Error Handling
+
+Possible errors include false start detection, framing errors, missing bytes, invalid payload length, invalid command codes, timeouts, and corrupted data.
+
+## Verification
+
+The UART testbench should verify valid bytes, consecutive frames, minimum idle intervals, false starts, invalid stop bits, reset during reception, and baud-rate tolerance.
+
+## Conclusion
+
+UART provides the external command interface. Reliability depends on accurate sampling, input synchronization, correct framing, and command validation.
+
+---
+
+# PWM Generation and Motor Control Signals
+
+## Introduction
+
+Pulse-width modulation controls the average voltage applied to a load by switching a digital output between two states. In ARTIN 7, PWM is used as the motor-driver command signal.
+
+## PWM Principle
+
+The duty cycle is:
+
+$$
+D=\frac{T_{\text{ON}}}{T_{\text{PWM}}}
+$$
+
+As a percentage:
+
+$$
+D_{\%}=100D
+$$
+
+## PWM Timing
+
+For the 20 kHz target:
+
+$$
+T_{\text{PWM}}=50\ \mu s
+$$
+
+At 25 MHz:
+
+$$
+N_{\text{PWM}}=1250
+$$
+
+## PWM Generator Architecture
+
+Figure~\ref{fig-pwm-architecture} illustrates the counter-and-comparator method.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  pwmblock/.style={draw,rounded corners,minimum width=31mm,minimum height=12mm,align=center,font=\small},
+  pwmarrow/.style={-{Stealth},thick}
+]
+\node[pwmblock] (clock) {25 MHz clock};
+\node[pwmblock,right=11mm of clock] (counter) {PWM period\\counter};
+\node[pwmblock,right=11mm of counter] (compare) {Duty\\comparator};
+\node[pwmblock,right=11mm of compare] (output) {PWM output};
+\node[pwmblock,below=13mm of compare] (duty) {Duty command\\register};
+\draw[pwmarrow] (clock) -- (counter);
+\draw[pwmarrow] (counter) -- (compare);
+\draw[pwmarrow] (compare) -- (output);
+\draw[pwmarrow] (duty) -- (compare);
+\end{tikzpicture}
+}%
+\caption{Counter-based PWM generation architecture.}
+\label{fig-pwm-architecture}
+\end{figure}
+```
+
+A conceptual counter is:
+
+```verilog
+always @(posedge clk) begin
+    if (reset)
+        pwm_counter <= 0;
+    else if (pwm_counter == PWM_PERIOD_COUNTS-1)
+        pwm_counter <= 0;
+    else
+        pwm_counter <= pwm_counter + 1'b1;
+end
+```
+
+The output can be generated by comparing the counter against the duty command.
+
+## Duty-Cycle Limits
+
+The implementation must define behavior for zero duty, minimum nonzero duty, maximum duty, invalid values, and duty updates during an active PWM period.
+
+A registered duty command may avoid unexpected mid-period changes.
+
+## Direction Control
+
+The H-bridge controls motor direction by selecting the polarity applied to the motor terminals. The PWM and direction signals must be coordinated according to the driver's interface specification.
+
+A direction transition may require reducing PWM to zero, disabling the driver, waiting for a specified interval, changing direction, and re-enabling PWM. The required sequence depends on the driver.
+
+## PWM and Motor Speed
+
+PWM duty cycle influences average motor voltage, but speed is not directly proportional to duty under all conditions. Speed depends on supply voltage, motor resistance, back-EMF, load torque, gearbox friction, driver voltage drop, temperature, and mechanical conditions.
+
+## Verification
+
+The PWM testbench should measure period, frequency, duty cycle, counter rollover, zero-duty behavior, maximum-duty behavior, reset behavior, and duty-update behavior.
+
+## Conclusion
+
+The PWM generator converts a numerical duty command into a digital waveform. The 20 kHz target corresponds to a 1250-count period at 25 MHz.
+
+---
+
+# Quadrature Encoder Interface
+
+## Introduction
+
+An incremental quadrature encoder provides information about rotational movement. It typically produces two digital signals, A and B, with a phase difference. The order of their transitions indicates direction.
+
+## Quadrature States
+
+| State | A | B |
+|---|---:|---:|
+| 00 | 0 | 0 |
+| 01 | 0 | 1 |
+| 11 | 1 | 1 |
+| 10 | 1 | 0 |
+
+A valid forward sequence may be:
+
+$$
+00\rightarrow01\rightarrow11\rightarrow10\rightarrow00
+$$
+
+The reverse sequence is:
+
+$$
+00\rightarrow10\rightarrow11\rightarrow01\rightarrow00
+$$
+
+The physical direction convention must be verified experimentally.
+
+## Quadrature Phase Diagram
+
+Figure~\ref{fig-quadrature-sequence} illustrates the state sequence and the reverse direction.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  qstate/.style={draw,circle,minimum size=13mm,align=center,font=\small},
+  qforward/.style={-{Stealth[length=2mm]},thick}
+]
+\node[qstate] (q00) at (0,1.8) {00};
+\node[qstate] (q01) at (2.8,1.8) {01};
+\node[qstate] (q11) at (2.8,-0.8) {11};
+\node[qstate] (q10) at (0,-0.8) {10};
+\draw[qforward] (q00) -- (q01);
+\draw[qforward] (q01) -- (q11);
+\draw[qforward] (q11) -- (q10);
+\draw[qforward] (q10) -- (q00);
+\node[font=\small\bfseries] at (1.4,2.55) {Forward sequence};
+\node[font=\small] at (1.4,-1.85) {Reverse: traverse the same states in the opposite order};
+\end{tikzpicture}
+}%
+\caption{Quadrature encoder state sequence.}
+\label{fig-quadrature-sequence}
+\end{figure}
+```
+
+## Signal Synchronization
+
+The complete synchronization and decoding path is shown in Figure~\ref{fig-encoder-interface}.
+
+Encoder outputs are asynchronous relative to the FPGA clock. Each input should pass through a suitable synchronizer before transition logic uses it.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  encbox/.style={draw,rounded corners,minimum width=27mm,minimum height=11mm,align=center,font=\small},
+  encarrow/.style={-{Stealth},thick}
+]
+\node[encbox] (a) {Encoder A};
+\node[encbox,below=8mm of a] (b) {Encoder B};
+\node[encbox,right=12mm of a] (sa) {A synchronizer};
+\node[encbox,right=12mm of b] (sb) {B synchronizer};
+\node[encbox,right=13mm of sa,yshift=-5mm] (decode) {Transition\\decoder};
+\node[encbox,right=12mm of decode] (count) {Signed count};
+\draw[encarrow] (a) -- (sa);
+\draw[encarrow] (b) -- (sb);
+\draw[encarrow] (sa) -- (decode);
+\draw[encarrow] (sb) -- (decode);
+\draw[encarrow] (decode) -- (count);
+\end{tikzpicture}
+}%
+\caption{Quadrature input synchronization and decoding.}
+\label{fig-encoder-interface}
+\end{figure}
+```
+
+## Transition Decoding
+
+The decoder compares the previous two-bit state with the current state. A valid transition increments or decrements the counter. Skipped states may indicate noise, missed edges, or inadequate sampling.
+
+## Counting Modes
+
+Quadrature decoding may use x1, x2, or x4 counting. In x4 decoding every valid transition is counted.
+
+The effective counts per revolution depend on encoder resolution and decoding mode. The exact encoder PPR/CPR specification and mechanical transmission ratio must be confirmed before position scaling is accepted.
+
+## Electrical Interface
+
+The encoder output may be push-pull, open collector, or differential. The FPGA input may require pull-up resistors, level conversion, or line receivers. Electrical compatibility must be confirmed.
+
+## Verification
+
+The encoder testbench should verify forward and reverse sequences, multiple revolutions, stationary input, invalid transitions, reset during movement, maximum transition rate, and counter boundaries.
+
+## Conclusion
+
+The quadrature interface converts A/B transitions into a signed count. Correct speed and position calculations depend on encoder resolution, decoding mode, and mechanical transmission ratio.
+
+---
+
+# Motor Driver Interface and Electrical Requirements
+
+## Introduction
+
+The FPGA cannot directly drive a brushed DC motor. An H-bridge provides the required power switching between the motor supply and the motor terminals.
+
+ARTIN 7 uses a Cytron MD20A as the prototype motor driver.
+
+## Motor Electrical Characteristics
+
+The selected Portescap motor is rated for 24 V nominal operation and has a maximum continuous current of 2.20 A.
+
+A simplified cold-resistance stall-current estimate is:
+
+$$
+I_{\text{stall,ideal}}=\frac{V}{R}
+$$
+
+For 24 V and 1.75 Ω:
+
+$$
+I_{\text{stall,ideal}}=\frac{24}{1.75}\approx13.7\text{ A}
+$$
+
+This is an idealized estimate. Actual current depends on motor temperature, driver voltage drops, wiring, supply impedance, and other electrical effects.
+
+## H-Bridge Principle
+
+Figure~\ref{fig-hbridge-principle} shows a conceptual four-switch bridge.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  powerdevice/.style={draw,rounded corners,minimum width=18mm,minimum height=11mm,align=center,font=\small},
+  motorblock/.style={draw,circle,minimum size=18mm,align=center,font=\small},
+  powerline/.style={thick}
+]
+\node[font=\small\bfseries] (vlabel) at (0,3.35) {$+V_{\mathrm{motor}}$};
+\node[powerdevice] (q1) at (-2,2.35) {Q1};
+\node[powerdevice] (q2) at (2,2.35) {Q2};
+\node[powerdevice] (q3) at (-2,-1.45) {Q3};
+\node[powerdevice] (q4) at (2,-1.45) {Q4};
+\node[motorblock] (motor) at (0,0.45) {M};
+\draw[powerline] (q1.north) -- (-2,2.95) -- (2,2.95) -- (q2.north);
+\draw[powerline] (q1.south) -- (-2,0.45) -- (motor.west);
+\draw[powerline] (q3.north) -- (-2,0.45);
+\draw[powerline] (q2.south) -- (2,0.45) -- (motor.east);
+\draw[powerline] (q4.north) -- (2,0.45);
+\draw[powerline] (q3.south) -- (-2,-2.05) -- (2,-2.05) -- (q4.south);
+\node[font=\small\bfseries] at (0,-2.55) {Ground return};
+\end{tikzpicture}
+}%
+\caption{Conceptual H-bridge topology. Actual switching and recirculation paths depend on the driver implementation.}
+\label{fig-hbridge-principle}
+\end{figure}
+```
+
+Actual H-bridge operation includes switching restrictions, dead time, protection, and current recirculation paths.
+
+## Cytron MD20A
+
+Relevant published characteristics include:
+
+| Parameter | Published specification |
+|---|---|
+| Supply range | 6–30 V |
+| Continuous current class | 20 A |
+| Peak current class | 60 A |
+| Standard PWM range | Up to 20 kHz |
+| Extended PWM range | 20–40 kHz |
+| Control interface | PWM and direction |
+| Protection | Overcurrent and thermal |
+| Reverse polarity protection | Not provided |
+
+The 24 V motor supply is within the stated voltage range. The 20 kHz PWM target is at the upper end of the standard PWM range.
+
+## Current Protection
+
+The MD20A's internal overcurrent protection must not be treated as a precise 2.20 A motor-protection device.
+
+The motor may be exposed to damaging current or thermal conditions before driver protection operates.
+
+The design should consider motor-current measurement, current limiting, stall detection, thermal monitoring, time-based overload protection, and hardware emergency disable.
+
+## Electrical Grounding
+
+The FPGA, driver, and power supply require a deliberate grounding architecture. The design must consider motor-current return paths, switching noise, ground bounce, supply decoupling, cable routing, and inductive transients.
+
+## Driver Interface Signals
+
+| Signal | Direction | Function |
+|---|---|---|
+| PWM | FPGA to driver | Motor switching command |
+| DIR | FPGA to driver | Direction selection |
+| EN or equivalent | FPGA to driver, if used | Driver enable |
+| FAULT | Driver to FPGA, if available | Fault indication |
+| Current feedback | Sensor to FPGA, if implemented | Current measurement |
+
+Exact pin names and polarity must follow the actual driver revision and wiring configuration.
+
+## Conclusion
+
+The MD20A is a prototype power interface for the selected 24 V motor. Its current rating does not replace motor-specific current and thermal protection.
+
+---
+
+# Speed Measurement and Calculation
+
+## Introduction
+
+Motor speed is a key feedback variable. The FPGA obtains rotational information from encoder transitions and estimates speed over a defined measurement interval.
+
+## Fixed-Interval Measurement
+
+Let $\Delta C$ be the count change, $C_{\text{rev}}$ the effective counts per revolution, and $\Delta t$ the measurement interval.
+
+The number of revolutions is:
+
+$$
+N_{\text{rev}}=\frac{\Delta C}{C_{\text{rev}}}
+$$
+
+Speed in revolutions per second is:
+
+$$
+n_{\text{rps}}=\frac{\Delta C}{C_{\text{rev}}\Delta t}
+$$
+
+Speed in RPM is:
+
+$$
+n_{\text{RPM}}=\frac{60\Delta C}{C_{\text{rev}}\Delta t}
+$$
+
+## Measurement Resolution
+
+If the measurement interval is 100 ms:
+
+$$
+\Delta t=0.1\text{ s}
+$$
+
+The smallest nonzero speed increment corresponding to one count is:
+
+$$
+\Delta n_{\text{RPM}}=\frac{60}{C_{\text{rev}}\Delta t}
+$$
+
+A longer interval improves low-speed resolution but increases measurement latency.
+
+## Speed Measurement Architecture
+
+Figure~\ref{fig-speed-measurement} shows the main processing stages.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  speedbox/.style={draw,rounded corners,minimum width=30mm,minimum height=12mm,align=center,font=\small},
+  speedarrow/.style={-{Stealth},thick}
+]
+\node[speedbox] (encoder) {Encoder count};
+\node[speedbox,right=10mm of encoder] (delta) {Count difference\\$\Delta C$};
+\node[speedbox,right=10mm of delta] (scale) {Counts/time\\scaling};
+\node[speedbox,right=10mm of scale] (rpm) {Signed RPM\\estimate};
+\node[speedbox,below=12mm of scale] (timer) {Measurement\\interval timer};
+\draw[speedarrow] (encoder) -- (delta);
+\draw[speedarrow] (delta) -- (scale);
+\draw[speedarrow] (scale) -- (rpm);
+\draw[speedarrow] (timer) -- (scale);
+\end{tikzpicture}
+}%
+\caption{Fixed-interval encoder speed measurement architecture.}
+\label{fig-speed-measurement}
+\end{figure}
+```
+
+## Alternative Period Measurement
+
+At low speeds, measuring the time between encoder transitions can provide better resolution:
+
+$$
+n_{\text{RPM}}=\frac{60}{C_{\text{rev}}\Delta t_c}
+$$
+
+where $\Delta t_c$ is the time between counts.
+
+## Signed Speed
+
+If the encoder counter supports direction, the speed estimate should preserve the sign. Encoder direction, motor direction, position error, speed command, and PWM direction must use a consistent convention.
+
+## Fixed-Point Representation
+
+A Q8 representation uses eight fractional bits:
+
+$$
+x_{\text{Q8}}=\operatorname{round}(256x)
+$$
+
+The represented real value is approximately:
+
+$$
+x\approx\frac{x_{\text{Q8}}}{256}
+$$
+
+Signal width, signedness, and scaling must be documented.
+
+## Implementation Status
+
+The speed calculator has been implemented. Its final correctness depends on encoder scaling, measurement interval, clock frequency, arithmetic width, signed arithmetic, overflow behavior, and output scaling.
+
+Earlier provisional values such as 2400 counts per revolution and a 10 Hz update rate must not be treated as verified calibration data.
+
+## Verification
+
+Tests should apply known count changes over known time intervals and compare RTL results against independent calculations. Positive and negative direction, zero speed, low-speed resolution, maximum expected speed, and arithmetic limits must be tested.
+
+## Conclusion
+
+Speed calculation converts encoder transitions into a numerical velocity estimate. Calibration and arithmetic verification are required before the output can be treated as a reliable physical measurement.
+
+---
+
+# Position Measurement and Calculation
+
+## Introduction
+
+Position measurement determines the mechanical location of the actuator. An incremental encoder provides relative movement information rather than an absolute position reference.
+
+## Incremental Position
+
+For an output shaft with $C_{\text{out,rev}}$ effective counts per revolution:
+
+$$
+\Delta\theta=\frac{360^\circ\Delta C}{C_{\text{out,rev}}}
+$$
+
+The current position is:
+
+$$
+\theta=\theta_0+\frac{360^\circ C}{C_{\text{out,rev}}}
+$$
+
+where $\theta_0$ is the reference position.
+
+## Gearbox Relationship
+
+If the encoder is mounted on the motor shaft and the gearbox ratio $G$ is defined as motor revolutions per output revolution:
+
+$$
+C_{\text{out,rev}}=G C_{\text{motor,rev}}
+$$
+
+If the encoder is mounted on the output shaft, the gearbox ratio is not needed in the position conversion.
+
+## Position Calculation Architecture
+
+Figure~\ref{fig-position-calculation} illustrates the conversion from encoder count to angular position.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  posbox/.style={draw,rounded corners,minimum width=31mm,minimum height=12mm,align=center,font=\small},
+  posar/.style={-{Stealth},thick}
+]
+\node[posbox] (count) {Signed encoder\\count};
+\node[posbox,right=10mm of count] (offset) {Reference\\offset};
+\node[posbox,right=10mm of offset] (scale) {Count-to-angle\\conversion};
+\node[posbox,right=10mm of scale] (limit) {Position range\\validation};
+\node[posbox,right=10mm of limit] (angle) {Angular\\position};
+\draw[posar] (count) -- (offset);
+\draw[posar] (offset) -- (scale);
+\draw[posar] (scale) -- (limit);
+\draw[posar] (limit) -- (angle);
+\end{tikzpicture}
+}%
+\caption{Position calculation and validation path.}
+\label{fig-position-calculation}
+\end{figure}
+```
+
+## Maximum Position
+
+The maximum required output angle is:
+
+$$
+\theta_{\max}=45^\circ
+$$
+
+The controller should constrain the requested position to the permitted range. The count corresponding to 45 degrees cannot be finalized until effective output-shaft counts per revolution are known.
+
+## Position Reference
+
+Possible reference methods include a homing switch, mechanical reference sensor, known startup position, absolute encoder, or manual calibration.
+
+Without a reliable reference, the FPGA may know how far the mechanism has moved since startup but not its true absolute mechanical position.
+
+## Position Representation
+
+Position may be represented in counts, degrees, millidegrees, fixed-point degrees, or a normalized value.
+
+For millidegrees:
+
+$$
+1^\circ=1000\text{ mdeg}
+$$
+
+Thus:
+
+$$
+45^\circ=45,000\text{ mdeg}
+$$
+
+## Position Error
+
+$$
+e_\theta=\theta_{\text{target}}-\theta_{\text{actual}}
+$$
+
+The error sign determines the required movement direction, provided the system's direction convention is consistent.
+
+## Verification
+
+Establish a mechanical zero reference, record the encoder count, move through a known angle, record the new count, compare the conversion, repeat in both directions, and examine backlash and repeatability.
+
+## Conclusion
+
+Position calculation converts incremental encoder counts into an angular estimate. The current position calculator is an initial implementation. Final accuracy depends on encoder resolution, gearbox ratio, mounting location, reference strategy, and mechanical calibration.
+
+---
+
+# Speed and Position Controllers
+
+## Introduction
+
+A motor controller uses feedback to reduce the difference between desired and measured motion. ARTIN 7 requires position and speed control functions.
+
+A practical architecture may use an outer position loop and an inner speed loop.
+
+## Position Controller
+
+The position error is:
+
+$$
+e_\theta=\theta_{\text{target}}-\theta_{\text{actual}}
+$$
+
+A proportional position controller may produce:
+
+$$
+\omega_{\text{cmd}}=K_{p,\theta}e_\theta
+$$
+
+The command is limited:
+
+$$
+-\omega_{\max}\leq\omega_{\text{cmd}}\leq\omega_{\max}
+$$
+
+## Speed Controller
+
+The speed error is:
+
+$$
+e_\omega=\omega_{\text{cmd}}-\omega_{\text{actual}}
+$$
+
+A speed controller converts this error into a motor-drive command.
+
+## PI Control
+
+A proportional-integral controller is:
+
+$$
+u(t)=K_p e(t)+K_i\int e(t)\,dt
+$$
+
+In discrete time:
+
+$$
+I[k]=I[k-1]+K_iT_s e[k]
+$$
+
+and:
+
+$$
+u[k]=K_p e[k]+I[k]
+$$
+
+where $T_s$ is the controller sampling interval.
+
+## Cascaded Control Architecture
+
+Figure~\ref{fig-cascaded-control} illustrates a possible two-loop structure.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  ctrlbox/.style={draw,rounded corners,minimum width=30mm,minimum height=12mm,align=center,font=\small},
+  ctrlarrow/.style={-{Stealth},thick},
+  ctrlfeedback/.style={-{Stealth},thick,dashed}
+]
+\node[ctrlbox] (target) {Position target};
+\node[ctrlbox,right=10mm of target] (pos) {Position\\controller};
+\node[ctrlbox,right=10mm of pos] (speed) {Speed\\controller};
+\node[ctrlbox,right=10mm of speed] (pwm) {PWM and\\direction};
+\node[ctrlbox,right=10mm of pwm] (motor) {Motor and\\mechanism};
+\node[ctrlbox,below=17mm of motor] (measure) {Encoder and\\measurement};
+\draw[ctrlarrow] (target) -- (pos);
+\draw[ctrlarrow] (pos) -- node[above,font=\scriptsize]{Speed command} (speed);
+\draw[ctrlarrow] (speed) -- (pwm);
+\draw[ctrlarrow] (pwm) -- (motor);
+\draw[ctrlarrow] (motor) -- (measure);
+\draw[ctrlfeedback] (measure.west) -| node[pos=0.25,below,font=\scriptsize]{Position feedback} (pos.south);
+\draw[ctrlfeedback] (measure.north) -- ++(0,7mm) -| node[pos=0.8,above,font=\scriptsize]{Speed feedback} (speed.south);
+\end{tikzpicture}
+}%
+\caption{Conceptual cascaded position and speed control architecture.}
+\label{fig-cascaded-control}
+\end{figure}
+```
+
+The final control architecture must be confirmed against the implemented RTL and actual motor behavior.
+
+## Saturation and Anti-Windup
+
+The controller output must be limited to the valid actuator range.
+
+If the output saturates while the integral term continues to accumulate, the controller may take a long time to recover. This is integral windup.
+
+Possible solutions include conditional integration, integral clamping, and back-calculation.
+
+## Sampling Period
+
+The control sampling interval affects response time, stability, numerical resolution, measurement noise, and control bandwidth.
+
+The speed calculator update rate and controller sampling rate must be coordinated.
+
+## Fixed-Point Arithmetic
+
+Every fixed-point signal must have a defined signedness, integer width, fractional width, scaling factor, and saturation range.
+
+Multiplication produces a wider result. The implementation must account for fractional bits and truncation or rounding.
+
+## Controller Development Status
+
+The controller implementation is preliminary. Final equations, loop structure, sampling intervals, fixed-point scaling, gain selection, saturation, anti-windup, direction handling, and stability analysis remain to be completed.
+
+## Verification
+
+Verification should progress from mathematical analysis to a discrete-time model, RTL unit testbench, closed-loop simulation, motor-driver simulation, low-power hardware test, and full mechanical test.
+
+## Conclusion
+
+The position loop determines required motion, while the speed loop regulates motor movement. Final gains and arithmetic must be developed through analysis, simulation, and hardware measurements.
+
+---
+
+# Motion Profiles and Trajectory Generation
+
+## Introduction
+
+A motion profile defines how desired position and speed change over time. It can reduce abrupt speed-command changes and improve mechanical smoothness.
+
+## Constant-Speed Movement
+
+For a 45-degree movement in five seconds:
+
+$$
+\omega_{\text{avg}}=9^\circ/\text{s}
+$$
+
+This does not account for acceleration or deceleration.
+
+## Trapezoidal Velocity Profile
+
+A trapezoidal profile contains acceleration, constant-velocity, and deceleration phases.
+
+Figure~\ref{fig-trapezoidal-profile} shows the idealized velocity profile.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  axisline/.style={-{Stealth},thick},
+  profileline/.style={thick}
+]
+\draw[axisline] (0,0) -- (9,0) node[right] {Time};
+\draw[axisline] (0,0) -- (0,4) node[above] {Velocity};
+\draw[profileline] (0.5,0.4) -- (2.5,3.1) -- (6.0,3.1) -- (8.0,0.4);
+\draw[dashed] (2.5,0) -- (2.5,3.1);
+\draw[dashed] (6.0,0) -- (6.0,3.1);
+\node[font=\small] at (1.4,1.9) {Acceleration};
+\node[font=\small] at (4.25,3.45) {Constant speed};
+\node[font=\small] at (7.1,1.9) {Deceleration};
+\end{tikzpicture}
+}%
+\caption{Idealized trapezoidal velocity profile.}
+\label{fig-trapezoidal-profile}
+\end{figure}
+```
+
+The profile limits acceleration and speed. Its parameters must be selected according to mechanical requirements and motor capability.
+
+## Triangular Velocity Profile
+
+A triangular profile is illustrated in Figure~\ref{fig-triangular-profile}.
+
+If the movement is too short to reach the maximum permitted speed, the profile may contain only acceleration and deceleration phases.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  axisline/.style={-{Stealth},thick},
+  profileline/.style={thick}
+]
+\draw[axisline] (0,0) -- (8,0) node[right] {Time};
+\draw[axisline] (0,0) -- (0,4) node[above] {Velocity};
+\draw[profileline] (0.5,0.4) -- (4.0,3.2) -- (7.5,0.4);
+\draw[dashed] (4.0,0) -- (4.0,3.2);
+\node[font=\small] at (2.0,1.9) {Acceleration};
+\node[font=\small] at (6.0,1.9) {Deceleration};
+\end{tikzpicture}
+}%
+\caption{Idealized triangular velocity profile.}
+\label{fig-triangular-profile}
+\end{figure}
+```
+
+## Acceleration
+
+For a linear velocity ramp:
+
+$$
+a=\frac{\Delta\omega}{\Delta t}
+$$
+
+The motor's available torque depends on current, speed, voltage, and load. A mathematically valid profile may still be physically impossible.
+
+## Position Trajectory
+
+The desired position can be updated by integrating desired velocity:
+
+$$
+\theta_{\text{ref}}[k+1]
+=
+\theta_{\text{ref}}[k]
++
+\omega_{\text{ref}}[k]T_s
+$$
+
+The numerical units must be consistent.
+
+## Endpoint Handling
+
+The nominal position range is:
+
+$$
+0^\circ\leq\theta_{\text{ref}}\leq45^\circ
+$$
+
+Software limits do not replace independent mechanical or electrical safety protection where required.
+
+## Reversal
+
+A requested direction reversal should be handled deliberately. The system may reduce speed, reach a safe low-speed condition, change direction, and accelerate toward the new target.
+
+## Conclusion
+
+A trajectory generator provides structured smooth movement. Its acceleration and speed limits must be validated against the physical actuator.
+
+---
+
+# Fault Detection and Safety Architecture
+
+## Introduction
+
+A motor-control system must respond safely to abnormal conditions. Critical faults must cause the motor to enter a defined safe state.
+
+## Fault Categories
+
+| Fault | Possible detection method |
+|---|---|
+| UART framing error | UART receiver status |
+| Invalid command | Command decoder |
+| Communication timeout | Command timer |
+| Encoder invalid transition | Quadrature decoder |
+| Encoder inactivity | Motion supervision |
+| Position limit exceeded | Position monitor |
+| Motor overcurrent | Current sensor or driver status |
+| Driver fault | Driver fault output |
+| Excessive movement time | Motion timeout |
+| FPGA reset | Reset logic |
+| Supply fault | External monitoring circuit |
+
+Not every detection mechanism has been implemented.
+
+## Fault Classification
+
+Faults may be classified as informational, recoverable, motion-inhibiting, or critical. A critical fault should disable the motor output.
+
+## Fault State Machine
+
+Figure~\ref{fig-fault-state-machine} illustrates a conceptual fault-management sequence.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  faultstate/.style={draw,rounded corners,minimum width=32mm,minimum height=13mm,align=center,font=\small},
+  faultarrow/.style={-{Stealth},thick}
+]
+\node[faultstate] (normal) {NORMAL};
+\node[faultstate,right=20mm of normal] (fault) {FAULT\\Motor disabled};
+\node[faultstate,below=18mm of fault] (recovery) {RECOVERY};
+\draw[faultarrow] (normal) -- node[above,font=\scriptsize]{Fault detected} (fault);
+\draw[faultarrow] (fault) -- node[right,font=\scriptsize]{Fault cleared} (recovery);
+\draw[faultarrow] (recovery.west) -| node[pos=0.25,below,font=\scriptsize]{Explicit re-arm} (normal.south);
+\end{tikzpicture}
+}%
+\caption{Conceptual fault-management state machine.}
+\label{fig-fault-state-machine}
+\end{figure}
+```
+
+The final implementation must define which faults are automatically recoverable and which require manual intervention.
+
+## Safe Output State
+
+The safe output state must be defined electrically. The design must determine driver-enable polarity, PWM inactive level, direction default, behavior during configuration and reset, and behavior if the FPGA loses its clock.
+
+Hardware pull-up or pull-down resistors may be required to ensure a safe default.
+
+## Current Protection
+
+The motor's maximum continuous current is 2.20 A. The idealized cold stall-current estimate is approximately 13.7 A.
+
+This difference demonstrates the need for motor-specific protection. Possible functions include hardware current limiting, current threshold detection, time-dependent overload protection, stall detection, and thermal protection.
+
+## Stall Detection
+
+A stall may be inferred when the motor is commanded to move but the encoder count does not change as expected.
+
+The detector must distinguish a real stall from normal low-speed movement, backlash, startup delay, and encoder faults.
+
+## Position Limits
+
+The software should prevent commands outside the nominal range:
+
+$$
+0^\circ\leq\theta\leq45^\circ
+$$
+
+Mechanical margin and independent limit protection may be required.
+
+## Emergency Stop
+
+Where required, a hardware path should disable motor drive independently of the normal motion-control state machine.
+
+This prototype design must not be represented as aviation-certified equipment.
+
+## Verification
+
+Fault tests should include reset during movement, UART timeout, invalid command, encoder disconnection, invalid encoder transitions, motor stall simulation, current-limit activation, driver fault, position-boundary violation, and emergency-stop activation.
+
+## Conclusion
+
+Safety must be designed into the complete system. Current measurement, motor protection, and safe hardware disable remain important design tasks.
+
+---
+
+# System Integration and Top-Level Architecture
+
+## Introduction
+
+System integration combines individual RTL modules into a complete motor-control design. Modules may operate correctly in isolation and still fail when connected because of inconsistent timing, signal widths, reset behavior, or interface assumptions.
+
+## Functional Integration
+
+The major modules are clock and reset logic, UART receiver, command decoder, motion controller, PWM generator, encoder interface, speed calculator, position calculator, motor-driver interface, and fault-management logic.
+
+## Top-Level Architecture
+
+Figure~\ref{fig-top-level-integration} illustrates the intended integration.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  topbox/.style={draw,rounded corners,minimum width=31mm,minimum height=11mm,align=center,font=\small},
+  topmain/.style={draw,rounded corners,fill=blue!7,minimum width=36mm,minimum height=13mm,align=center,font=\small},
+  toparrow/.style={-{Stealth[length=2mm]},thick},
+  topfeedback/.style={-{Stealth[length=2mm]},thick,dashed}
+]
+\node[topmain] (clock) at (0,4.0) {Clock and reset};
+\node[topbox] (uart) at (-4,1.8) {UART receiver};
+\node[topbox] (fault) at (0,1.8) {Fault inputs};
+\node[topbox] (encoder) at (4,1.8) {Encoder interface};
+\node[topmain] (control) at (0,-0.2) {Motion control};
+\node[topbox] (pwm) at (-2,-2.2) {PWM generator};
+\node[topbox] (driverlogic) at (2,-2.2) {Direction / enable};
+\node[topmain] (driver) at (0,-4.2) {Motor driver and motor};
+\draw[toparrow] (clock) -- (uart);
+\draw[toparrow] (clock) -- (fault);
+\draw[toparrow] (clock) -- (encoder);
+\draw[toparrow] (uart) |- (control);
+\draw[toparrow] (fault) -- (control);
+\draw[toparrow] (encoder) |- (control);
+\draw[toparrow] (control) -- (pwm);
+\draw[toparrow] (control) -- (driverlogic);
+\draw[toparrow] (pwm) |- (driver);
+\draw[toparrow] (driverlogic) |- (driver);
+\draw[topfeedback] (driver.east) -- (7.5,-4.2) -- node[midway,right,font=\scriptsize,rotate=90]{shaft feedback} (7.5,1.8) -- (encoder.east);
+\end{tikzpicture}
+}%
+\caption{Conceptual top-level ARTIN 7 integration architecture.}
+\label{fig-top-level-integration}
+\end{figure}
+```
+
+## Interface Contracts
+
+Each module should document its clock, reset, input timing, output timing, signal width, signedness, valid/ready behavior, parameters, reset values, and error behavior.
+
+## Clock Consistency
+
+All clock-dependent modules must use the 25 MHz board reference unless an explicitly designed clock-management structure is introduced.
+
+Any old 100 MHz parameter is inconsistent with the selected platform and must be corrected.
+
+## Reset Consistency
+
+The top-level design must coordinate reset behavior across modules. The motor-driver interface should remain disabled until initialization is complete and the system has entered a valid operating state.
+
+## Signal Width and Scaling
+
+Integration must verify compatible numerical representations. Encoder count may be signed, position may use millidegrees, speed may use Q8 RPM, PWM duty may use an integer counter scale, and controller error may use signed fixed-point representation.
+
+A signal name alone does not define its numerical meaning.
+
+## Integration Risks
+
+Common errors include different clock assumptions, incorrect reset polarity, incompatible signal widths, signed/unsigned arithmetic mismatch, inconsistent encoder direction, incorrect position scaling, incorrect PWM duty range, uncoordinated direction changes, sampling-rate mismatch, and missing fault handling.
+
+## Conclusion
+
+System integration requires consistent clocking, reset, numerical scaling, and interface semantics. The top-level design brings these contracts together.
+
+---
+
+# Simulation, Verification and Hardware Testing
+
+## Introduction
+
+Verification provides evidence that the design behaves as intended. It progresses from individual RTL modules to integrated simulation and physical hardware testing.
+
+A design that compiles is not necessarily correct. A design that passes simulation is not necessarily electrically or mechanically safe.
+
+## Verification Levels
+
+| Level | Activity |
+|---|---|
+| 1 | RTL inspection |
+| 2 | Module-level simulation |
+| 3 | Subsystem simulation |
+| 4 | Top-level integration simulation |
+| 5 | Synthesis checks |
+| 6 | FPGA timing and implementation |
+| 7 | Electrical interface testing |
+| 8 | Motor and mechanical testing |
+
+## Verification Workflow
+
+Figure~\ref{fig-verification-workflow} illustrates the progression.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  verifybox/.style={draw,rounded corners,minimum width=35mm,minimum height=12mm,align=center,font=\small},
+  verifyarrow/.style={-{Stealth[length=2mm]},thick}
+]
+\node[verifybox] (rtl) at (-5,1.2) {RTL inspection};
+\node[verifybox] (unit) at (0,1.2) {Module-level simulation};
+\node[verifybox] (integration) at (5,1.2) {Integration simulation};
+\node[verifybox] (synth) at (5,-1.2) {Synthesis and timing};
+\node[verifybox] (electrical) at (0,-1.2) {Electrical interface tests};
+\node[verifybox] (hardware) at (-5,-1.2) {Motor and mechanical tests};
+\draw[verifyarrow] (rtl.east) -- (unit.west);
+\draw[verifyarrow] (unit.east) -- (integration.west);
+\draw[verifyarrow] (integration.south) -- (synth.north);
+\draw[verifyarrow] (synth.west) -- (electrical.east);
+\draw[verifyarrow] (electrical.west) -- (hardware.east);
+\end{tikzpicture}
+}%
+\caption{Recommended ARTIN 7 verification workflow.}
+\label{fig-verification-workflow}
+\end{figure}
+```
+
+## Unit Testbenches
+
+Each module should have an independent testbench.
+
+### UART
+
+Verify valid frames, back-to-back frames, false starts, invalid stop bits, reset during reception, and baud-rate tolerance.
+
+### PWM
+
+Verify period, duty cycle, zero duty, maximum duty, duty changes, and reset behavior.
+
+### Encoder
+
+Verify forward and reverse sequences, invalid transitions, stationary input, and counter limits.
+
+### Speed Calculator
+
+Verify known count changes, known intervals, positive and negative speed, zero speed, low-speed resolution, and arithmetic boundaries.
+
+### Position Calculator
+
+Verify reference position, positive and negative movement, angle conversion, position limits, and counter boundaries.
+
+### Controller
+
+Verify positive and negative errors, zero error, saturation, integral accumulation, anti-windup, direction changes, and recovery after saturation.
+
+## Integrated Simulation
+
+The integrated testbench should model the relationship between command input, motion controller, PWM output, motor response, and encoder feedback.
+
+An idealized motor model may be used initially. A more realistic model should include electrical and mechanical behavior.
+
+## DC Motor Model
+
+A simplified electrical model is:
+
+$$
+V=Ri+L\frac{di}{dt}+K_e\omega
+$$
+
+The torque equation is:
+
+$$
+\tau=K_t i
+$$
+
+A simplified mechanical equation is:
+
+$$
+J\frac{d\omega}{dt}=\tau-B\omega-\tau_L
+$$
+
+where $R$ is winding resistance, $L$ is winding inductance, $i$ is armature current, $K_e$ is the back-EMF constant, $\omega$ is angular velocity, $K_t$ is torque constant, $J$ is rotational inertia, $B$ is damping, and $\tau_L$ is load torque.
+
+This model is a starting point. The actual motor and gearbox may require additional nonlinear and friction terms.
+
+## Synthesis Verification
+
+Synthesis should confirm that the RTL is accepted, no unintended latches are inferred, no unsupported constructs remain, the intended FPGA is selected, and resource utilization is reported.
+
+A successful synthesis report is not equivalent to successful placement and routing.
+
+## Timing Verification
+
+The implementation report should include clock period, setup slack, hold slack, critical paths, clock routing, I/O timing, and resource utilization.
+
+Results must be associated with the exact source revision and tool configuration.
+
+## Hardware Testing
+
+Testing should begin with the motor disconnected.
+
+1. Verify FPGA configuration.
+2. Verify clock operation.
+3. Verify reset behavior.
+4. Verify UART reception.
+5. Verify PWM frequency and duty.
+6. Verify direction outputs.
+7. Verify encoder inputs.
+8. Verify fault inputs.
+9. Connect the driver without the motor.
+10. Verify driver control signals.
+11. Connect the motor with appropriate current protection.
+12. Test at reduced command levels.
+13. Increase operating range gradually.
+14. Record electrical and mechanical measurements.
+
+## Evidence Collection
+
+Each test should record test identifier, source revision, tool version, FPGA device, test conditions, expected result, actual result, pass/fail status, waveform or measurement, and test date.
+
+## Conclusion
+
+Verification is an engineering process, not a final formality. Simulation, synthesis, timing analysis, and hardware measurement answer different questions and must be reported separately.
+
+---
+
+# Performance Analysis and Optimization
+
+## Introduction
+
+Performance analysis determines whether the design satisfies functional, timing, resource, and motion requirements.
+
+ARTIN 7 performance must be evaluated at digital, electrical, and mechanical levels.
+
+## FPGA Resource Utilization
+
+The XC3S250E provides 4,896 LUTs, 4,896 flip-flops, 12 block RAM blocks, 12 dedicated multipliers, and four DCMs.
+
+The final design's actual utilization must come from synthesis and implementation reports. No utilization percentage should be reported before the complete RTL has been synthesized for the selected device.
+
+## Clock Performance
+
+The nominal clock frequency is 25 MHz:
+
+$$
+T_{\text{clk}}=40\text{ ns}
+$$
+
+The maximum operating frequency is determined by the critical timing path and implementation conditions.
+
+## PWM Performance
+
+The target PWM frequency is 20 kHz:
+
+$$
+T_{\text{PWM}}=50\ \mu s
+$$
+
+The nominal period contains 1250 clock cycles. The direct-count duty resolution is approximately 0.08% per count.
+
+## UART Performance
+
+The UART target is 115200 baud. For 8-N-1 framing, the nominal frame contains ten bits:
+
+$$
+T_{\text{frame}}\approx86.81\ \mu s
+$$
+
+The maximum command update rate depends on the complete protocol, not only the UART bit rate.
+
+## Motion Performance
+
+The application requires a 45-degree movement in five seconds. The average output speed is:
+
+$$
+1.5\text{ rpm}
+$$
+
+This is a target-derived average, not a measured result.
+
+## Performance Evaluation Architecture
+
+Figure~\ref{fig-performance-evaluation} illustrates the evidence categories that contribute to final evaluation.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.94\linewidth}{!}{%
+\begin{tikzpicture}[
+  font=\small,
+  perfdomainbox/.style={draw,rounded corners=2pt,align=center,minimum width=43mm,minimum height=15mm,inner sep=5pt},
+  evidence/.style={draw,rounded corners=2pt,align=left,minimum width=43mm,minimum height=21mm,inner sep=5pt,font=\footnotesize},
+  result/.style={draw,rounded corners=2pt,fill=blue!9,align=center,minimum width=53mm,minimum height=13mm,inner sep=5pt},
+  evalarr/.style={-{Stealth[length=2mm]},thick},
+  node distance=8mm and 9mm
+]
+\node[perfdomainbox,fill=cyan!7] (digital) {\textbf{Digital implementation}\\Clock accuracy and timing\\FPGA resource utilization};
+\node[perfdomainbox,fill=green!8,right=of digital] (motion) {\textbf{Control and motion}\\Response time and accuracy\\Overshoot and repeatability};
+\node[perfdomainbox,fill=orange!12,right=of motion] (electrical) {\textbf{Electrical and mechanical}\\Voltage and current\\Temperature and actuator behavior};
+\node[evidence,below=of digital] (digproof) {Evidence: synthesis reports,\\static timing analysis,\\clock measurements};
+\node[evidence,below=of motion] (motproof) {Evidence: simulation traces,\\encoder logs, measured\\position and motion time};
+\node[evidence,below=of electrical] (eleproof) {Evidence: oscilloscope traces,\\current measurements,\\thermal observations};
+\node[result,below=13mm of motproof] (assessment) {\textbf{System performance assessment}\\Results compared with documented acceptance criteria};
+
+\draw[evalarr] (digproof.north) -- (digital.south);
+\draw[evalarr] (motproof.north) -- (motion.south);
+\draw[evalarr] (eleproof.north) -- (electrical.south);
+\draw[evalarr] (digital.south) |- (assessment.west);
+\draw[evalarr] (motion.south) -- (assessment.north);
+\draw[evalarr] (electrical.south) |- (assessment.east);
+\end{tikzpicture}%
+}
+\caption{Performance evaluation domains and the evidence used to assess ARTIN 7 against its acceptance criteria.}
+\label{fig-performance-evaluation}
+\end{figure}
+```
+
+## Measurement Categories
+
+| Category | Example |
+|---|---|
+| Manufacturer specification | Motor maximum continuous current |
+| Design requirement | 20 kHz PWM target |
+| Calculated value | 1250 PWM counts |
+| RTL-derived value | Counter width |
+| Simulated result | Controller response in a defined model |
+| Synthesis result | LUT and flip-flop utilization |
+| Timing result | Critical-path slack |
+| Experimental result | Measured movement time |
+| Unverified assumption | Estimated gearbox behavior |
+
+## Optimization Priorities
+
+Potential optimization areas include reducing unnecessary combinational logic, sharing arithmetic resources, using dedicated multipliers, reducing counter widths where safe, registering long combinational paths, and simplifying unnecessary logic.
+
+Optimization should not make the design harder to verify without a measurable benefit.
+
+## Controller Performance Metrics
+
+The closed-loop system should be evaluated using rise time, settling time, overshoot, steady-state error, repeatability, and total motion time.
+
+Acceptable limits must be defined by project requirements and mechanical constraints.
+
+## Electrical and Thermal Performance
+
+Relevant measurements include motor current, supply voltage, driver temperature, motor temperature, startup current, stall behavior, PWM waveform, switching behavior, and mechanical load.
+
+A system that meets its movement-time target but overheats the motor is not a successful design.
+
+## Conclusion
+
+Performance must be assessed across digital, electrical, and mechanical domains. Synthesis reports, timing results, simulation, and physical measurements provide the evidence needed to determine whether ARTIN 7 meets its objectives.
+
+---
+
+# Complete System Operation and Demonstration
+
+## Introduction
+
+This chapter describes the intended operating sequence of the complete ARTIN 7 system. It combines communication, measurement, control, PWM, driver, and safety subsystems.
+
+The sequence represents the target architecture. Some parts remain subject to implementation and verification.
+
+## System Startup
+
+At power-up, the FPGA enters its configuration and initialization process.
+
+After configuration, the system should establish a safe motor-driver state, initialize registers and counters, initialize UART reception, initialize encoder processing, initialize position and speed calculation, initialize controller state, check faults, and wait for a valid command.
+
+The system should not begin uncontrolled motor movement during startup.
+
+## Command Reception
+
+The host sends a UART command. The receiver reconstructs the byte stream and passes the data to the command decoder. The decoder validates the command and extracts the requested operation.
+
+An invalid command must not be passed to the motion controller as a valid target.
+
+## Motion Initialization
+
+After a valid command is accepted, the controller checks system state, position validity, target range, fault status, motor-driver availability, and motion timeout conditions.
+
+If the system is ready, it prepares the required movement.
+
+## Closed-Loop Movement
+
+The position controller compares requested and measured position. The speed controller regulates motor speed according to the position-loop command. The PWM generator converts the controller output into a digital waveform.
+
+The motor driver applies electrical power to the motor. The encoder measures rotational movement. The calculation modules update speed and position estimates. This process repeats continuously or at the defined controller update intervals.
+
+## System Operating Sequence
+
+Figure~\ref{fig-system-operation-sequence} shows the intended high-level operating sequence.
+
+```{=latex}
+\begin{figure}[H]
+\centering
+\resizebox{0.88\linewidth}{!}{%
+\begin{tikzpicture}[
+  font=\small,
+  process/.style={draw,rounded corners=2pt,align=center,minimum width=49mm,minimum height=9mm,inner sep=4pt},
+  decision/.style={draw,diamond,aspect=2.2,align=center,inner sep=1.5pt,minimum width=30mm,minimum height=12mm},
+  safe/.style={process,fill=green!8},
+  faultstate/.style={process,fill=red!8},
+  flow/.style={-{Stealth[length=2mm]},thick},
+  branch/.style={font=\scriptsize,fill=white,inner sep=1pt}
+]
+\node[process] (init) at (0,0) {FPGA startup and initialization};
+\node[safe] (idle) at (0,-1.25) {Safe idle: motor output disabled};
+\node[decision] (cmd) at (0,-2.8) {Valid command?};
+\node[process] (reject) at (6.2,-2.8) {Reject command and record reason};
+\node[process] (validate) at (0,-4.35) {Validate target, limits, and system status};
+\node[decision] (ready) at (0,-5.9) {System ready?};
+\node[faultstate] (fault) at (6.2,-5.9) {Disable motor and latch fault};
+\node[process] (plan) at (0,-7.45) {Initialize motion command and profile};
+\node[safe] (move) at (0,-8.9) {Closed-loop movement\\Update position, speed, and PWM};
+\node[decision] (target) at (0,-10.45) {Target reached?};
+\node[process] (stop) at (0,-12.0) {Disable drive and confirm stopping};
+\node[safe] (done) at (0,-13.25) {Report completion; return to idle};
+
+\draw[flow] (init) -- (idle);
+\draw[flow] (idle) -- (cmd);
+\draw[flow] (cmd.east) -- node[branch,above]{No} (reject.west);
+\draw[flow] (reject.north) -- ++(0,0.65) -| (idle.east);
+\draw[flow] (cmd) -- node[branch,right]{Yes} (validate);
+\draw[flow] (validate) -- (ready);
+\draw[flow] (ready.east) -- node[branch,above]{No} (fault.west);
+\draw[flow] (ready) -- node[branch,right]{Yes} (plan);
+\draw[flow] (plan) -- (move);
+\draw[flow] (move) -- (target);
+\draw[flow] (target.east) -- ++(1.3,0) |- node[branch,pos=0.25,right]{No: continue} (move.north east);
+\draw[flow] (target) -- node[branch,right]{Yes} (stop);
+\draw[flow] (stop) -- (done);
+\draw[flow] (done.west) -- ++(-1.0,0) |- (idle.west);
+\end{tikzpicture}%
+}
+\caption{High-level operating sequence, including command validation, fault handling, closed-loop movement, target confirmation, and return to safe idle.}
+\label{fig-system-operation-sequence}
+\end{figure}
+```
+
+## Movement Completion
+
+Movement is complete when position error falls within the defined tolerance and the system satisfies the stopping conditions.
+
+Position tolerance must account for encoder resolution, gearbox characteristics, mechanical backlash, sensor mounting, and control-loop behavior.
+
+The system should not declare completion solely because a timer has expired.
+
+## Fault Operation
+
+If a critical fault occurs, the fault logic identifies the condition, disables the motor command, places the driver in its defined safe state, retains fault status, and prevents further movement until recovery conditions are satisfied.
+
+## Demonstration Sequence
+
+| Step | Demonstration | Evidence |
+|---|---|---|
+| 1 | FPGA configuration | Configuration record |
+| 2 | Clock operation | Measured 25 MHz reference |
+| 3 | UART reception | Captured valid frames |
+| 4 | Command decoding | Decoder test results |
+| 5 | PWM generation | Measured 20 kHz waveform |
+| 6 | Direction control | Verified direction output |
+| 7 | Encoder acquisition | Count and direction test |
+| 8 | Speed calculation | Reference comparison |
+| 9 | Position calculation | Known-angle comparison |
+| 10 | Closed-loop control | Position response |
+| 11 | Motion profile | Speed and position traces |
+| 12 | Fault response | Motor-disable evidence |
+| 13 | Full-range movement | Measured 45-degree movement |
+| 14 | Motion time | Measured movement duration |
+
+## Acceptance Criteria
+
+| ID | Acceptance condition | Evidence required |
+|---|---|---|
+| AC-001 | FPGA configures successfully | Configuration record |
+| AC-002 | Clock assumptions match board | Clock measurement and constraints |
+| AC-003 | UART operates at target format | UART test |
+| AC-004 | PWM operates at target frequency | Oscilloscope or logic-analyzer measurement |
+| AC-005 | Direction control is correct | Driver-interface test |
+| AC-006 | Encoder direction is correct | Mechanical movement test |
+| AC-007 | Speed calculation is accurate | Reference comparison |
+| AC-008 | Position calculation is accurate | Known-angle calibration |
+| AC-009 | Controller reaches target | Closed-loop test |
+| AC-010 | Motor current remains within permitted limits | Current measurement |
+| AC-011 | Faults disable motor output | Fault-injection test |
+| AC-012 | Full movement reaches 45 degrees | Mechanical measurement |
+| AC-013 | Full movement meets five-second target | Timed physical test |
+| AC-014 | FPGA timing requirements are met | Implementation report |
+| AC-015 | Resource use is acceptable | Synthesis report |
+
+Numerical tolerances for position accuracy, speed accuracy, overshoot, settling time, and current limiting must be specified before final acceptance.
+
+## Final Engineering Status
+
+| Subsystem | Current status | Remaining work |
+|---|---|---|
+| FPGA platform | Selected | Verify toolchain and board constraints |
+| Clock baseline | 25 MHz established | Confirm oscillator and pin constraints |
+| UART receiver | Implemented | Full verification and integration |
+| Command decoder | Implemented | Protocol documentation and verification |
+| PWM generator | Implemented | Confirm 25 MHz parameters and output |
+| Quadrature encoder | Implemented | Confirm electrical interface and scaling |
+| Motor driver interface | Implemented | Verify wiring and safe states |
+| Speed calculator | Implemented | Confirm calibration and arithmetic |
+| Position calculator | Initial | Final scaling and reference calibration |
+| Position controller | Initial | Complete equations and tuning |
+| Speed controller | Initial | Complete PI design and anti-windup |
+| Motion profile | Planned | Develop and verify |
+| Fault architecture | Incomplete | Current protection and fault handling |
+| Top-level integration | In progress | Interface and system verification |
+| Physical system test | Pending | Complete hardware test campaign |
+
+## Final Conclusion
+
+ARTIN 7 combines digital hardware design, communication, encoder feedback, fixed-point arithmetic, closed-loop control, and power electronics.
+
+The selected Spartan-3E FPGA provides the digital platform. The Portescap motor and Cytron MD20A provide the prototype electromechanical drive system. UART, PWM, encoder, and calculation modules form the foundation of the control architecture.
+
+The remaining engineering work includes position calibration, controller design, current protection, complete integration, and physical verification.
+
+The final objective is not merely to produce an FPGA configuration that makes a motor rotate. It is to develop a documented, measurable, reproducible, and technically defensible motor-control system.
+
+---
+
+# References {.unnumbered}
+
+1. Xilinx, *Spartan-3E FPGA Family Data Sheet*, DS312.
+2. Xilinx, *Spartan-3 Generation FPGA User Guide*, UG331.
+3. Xilinx, *Spartan-3E FPGA Configuration Documentation*.
+4. Xilinx, *ISE Design Suite 14.7 Documentation*.
+5. Portescap, *25GT2R82-230E.1 Brush DC Motor Datasheet*.
+6. Cytron Technologies, *MD20A 20Amp 6V–30V DC Motor Driver Datasheet*, Revision 1.0, February 2019.
+7. X3250E WireFrame board designer documentation and applicable board schematic revision.
+8. Selected quadrature encoder manufacturer's datasheet, to be added after the exact encoder model is confirmed.
+9. Selected oscillator manufacturer's datasheet, to be added after confirming the exact board component and revision.
+10. Verilog HDL language documentation and the selected synthesis and implementation tool manuals.
+
+# Appendix A — Important Design Parameters {.unnumbered}
+
+| Parameter | Value | Status |
+|---|---:|---|
+| FPGA clock | 25 MHz | Board design information |
+| Clock period | 40 ns | Calculated |
+| UART baud rate | 115200 | Project target |
+| UART format | 8-N-1 | Project target |
+| PWM frequency | 20 kHz | Project target |
+| PWM period | 50 μs | Calculated |
+| PWM counts per period | 1250 | Calculated |
+| PWM counter width | 11 bits | Calculated minimum |
+| Motor voltage | 24 V | Manufacturer specification |
+| Motor maximum continuous current | 2.20 A | Manufacturer specification |
+| Motor no-load speed | 10,000 rpm | Manufacturer specification |
+| Motor stall torque | 315 mNm | Manufacturer specification |
+| Maximum output angle | 45° | Project requirement |
+| Full-range movement time | 5 s | Project target |
+| Average output speed | 1.5 rpm | Calculated |
+| Effective encoder counts/revolution | TBD | Requires calibration |
+| Gearbox ratio | TBD | Requires confirmation |
+| Position reference method | TBD | Design decision |
+| Control sampling interval | TBD | Requires controller design |
+| Motor current limit | TBD | Requires protection design |
+
+# Appendix B — Engineering Verification Checklist {.unnumbered}
+
+## FPGA and Clock
+
+- [ ] Correct FPGA device and package selected.
+- [ ] Correct board revision identified.
+- [ ] 25 MHz clock pin assignment verified against the schematic.
+- [ ] Clock constraint applied.
+- [ ] Reset behavior verified.
+- [ ] Timing analysis completed.
+
+## Communication
+
+- [ ] UART 115200 8-N-1 verified.
+- [ ] Receiver input synchronized.
+- [ ] Invalid frames handled.
+- [ ] Command protocol documented.
+- [ ] Invalid commands rejected.
+- [ ] Communication timeout implemented where required.
+
+## Motor Control
+
+- [ ] PWM period verified.
+- [ ] Duty range verified.
+- [ ] Direction logic verified.
+- [ ] Driver interface polarity verified.
+- [ ] Safe startup state verified.
+- [ ] Driver fault handling verified.
+
+## Feedback
+
+- [ ] Encoder electrical interface verified.
+- [ ] Quadrature direction verified.
+- [ ] Encoder resolution confirmed.
+- [ ] Gearbox ratio confirmed.
+- [ ] Speed scaling verified.
+- [ ] Position reference established.
+- [ ] Position scaling verified.
+
+## Controller
+
+- [ ] Control equations documented.
+- [ ] Sampling interval selected.
+- [ ] Fixed-point scaling documented.
+- [ ] Saturation implemented.
+- [ ] Anti-windup implemented.
+- [ ] Closed-loop simulation completed.
+- [ ] Controller gains tuned and documented.
+
+## Protection and Hardware
+
+- [ ] Motor current measured.
+- [ ] Current protection implemented.
+- [ ] Stall response verified.
+- [ ] Thermal behavior evaluated.
+- [ ] Emergency motor disable verified.
+- [ ] Mechanical limits verified.
+- [ ] Full movement tested.
+
+## Final Evidence
+
+- [ ] RTL source revision archived.
+- [ ] Testbenches archived.
+- [ ] Simulation results archived.
+- [ ] Synthesis reports archived.
+- [ ] Timing reports archived.
+- [ ] Pin constraints archived.
+- [ ] Hardware test results archived.
+- [ ] Final performance measurements documented.
+
+# Appendix C — Recommended Engineering Repository Structure {.unnumbered}
+
+```text
+artin7/
+|
++-- README.md
+|
++-- docs/
+|   +-- ARTIN7.qmd
+|   +-- references/
+|   +-- diagrams/
+|   +-- datasheets/
+|
++-- rtl/
+|   +-- uart_receiver.v
+|   +-- command_decoder.v
+|   +-- pwm_generator.v
+|   +-- quadrature_encoder.v
+|   +-- motor_driver.v
+|   +-- speed_calculator.v
+|   +-- position_calculator.v
+|   +-- speed_controller.v
+|   +-- position_controller.v
+|   +-- fault_manager.v
+|   +-- artin7_top.v
+|
++-- testbench/
+|   +-- uart_receiver_tb.v
+|   +-- command_decoder_tb.v
+|   +-- pwm_generator_tb.v
+|   +-- quadrature_encoder_tb.v
+|   +-- speed_calculator_tb.v
+|   +-- position_calculator_tb.v
+|   +-- controller_tb.v
+|   +-- artin7_top_tb.v
+|
++-- constraints/
+|   +-- pin_constraints.ucf
+|   +-- timing_constraints
+|
++-- simulation/
+|   +-- waveforms/
+|   +-- logs/
+|   +-- results/
+|
++-- implementation/
+|   +-- synthesis/
+|   +-- timing/
+|   +-- reports/
+|
++-- hardware_tests/
+|   +-- measurements/
+|   +-- photographs/
+|   +-- test_reports/
+|
++-- tools/
+    +-- scripts/
+```
+
+The exact filenames and constraint formats should follow the selected toolchain.
+
+---
+
+**End of revised manuscript.**
